@@ -1,0 +1,206 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+model User {
+  id              String             @id @default(cuid())
+  name            String             @map("full_name")
+  email           String             @unique
+  passwordHash    String             @map("password_hash")
+  role            Role
+  status          UserStatus         @default(ACTIVE)
+  createdAt       DateTime           @default(now()) @map("created_at")
+  updatedAt       DateTime           @default(now()) @updatedAt @map("updated_at")
+  approvedJobs    JobCard[]          @relation("ApprovedJobs")
+  assignedJobs    JobCard[]          @relation("AssignedJobs")
+  completedJobs   JobCard[]          @relation("CompletedJobs")
+  createdJobs     JobCard[]          @relation("CreatedJobs")
+  quantityEntries JobQuantityEntry[]
+
+  @@map("users")
+}
+
+model Customer {
+  id            String       @id @default(cuid())
+  name          String       @map("customer_name")
+  contactPerson String?      @map("contact_person")
+  phone         String?
+  address       String?
+  gstNumber     String?      @map("gst_number")
+  isActive      Boolean      @default(true) @map("is_active")
+  createdAt     DateTime     @default(now()) @map("created_at")
+  updatedAt     DateTime     @default(now()) @updatedAt @map("updated_at")
+  vendorItems   ItemMaster[] @relation("ItemVendor")
+  jobs          JobCard[]
+
+  @@unique([name, gstNumber])
+  @@map("customers")
+}
+
+model Machine {
+  id           String    @id @default(cuid())
+  name         String    @map("machine_name")
+  number       String    @unique @map("machine_number")
+  type         String?   @map("machine_type")
+  serialNumber String?   @unique @map("serial_number")
+  isActive     Boolean   @default(true) @map("is_active")
+  createdAt    DateTime  @default(now()) @map("created_at")
+  updatedAt    DateTime  @default(now()) @updatedAt @map("updated_at")
+  jobs         JobCard[]
+
+  @@map("machines")
+}
+
+model ItemMaster {
+  id               String    @id @default(cuid())
+  itemCode         String    @unique @map("item_code")
+  itemName         String    @map("item_name")
+  vendorCustomerId String?   @map("vendor_customer_id")
+  isActive         Boolean   @default(true) @map("is_active")
+  createdAt        DateTime  @default(now()) @map("created_at")
+  updatedAt        DateTime  @default(now()) @updatedAt @map("updated_at")
+  vendorCustomer   Customer? @relation("ItemVendor", fields: [vendorCustomerId], references: [id])
+  jobs             JobCard[]
+
+  @@index([vendorCustomerId])
+  @@map("item_masters")
+}
+
+model JobCard {
+  id                    String             @id @default(cuid())
+  jobCardNumber         String             @map("job_card_number")
+  date                  DateTime           @default(now())
+  quantity              Int                @default(1)
+  drawingNumber         String?            @map("drawing_number")
+  thickness             String?
+  unitOfMeasure         String             @default("NOS") @map("unit_of_measure")
+  programNumber         String?            @map("program_number")
+  instructions          String?
+  remarks               String?
+  status                JobStatus          @default(ASSIGNED)
+  settingTimeHours      Float?             @map("setting_time_hours")
+  loadingTimeHours      Float?             @map("loading_time_hours")
+  sparkingTimeHours     Float?             @map("sparking_time_hours")
+  settingTimeOnHours    Float?             @map("setting_time_on_hours")
+  settingTimeOffHours   Float?             @map("setting_time_off_hours")
+  settingTimeMeanHours  Float?             @map("setting_time_mean_hours")
+  loadingTimeOnHours    Float?             @map("loading_time_on_hours")
+  loadingTimeOffHours   Float?             @map("loading_time_off_hours")
+  loadingTimeMeanHours  Float?             @map("loading_time_mean_hours")
+  sparkingTimeOnHours   Float?             @map("sparking_time_on_hours")
+  sparkingTimeOffHours  Float?             @map("sparking_time_off_hours")
+  sparkingTimeMeanHours Float?             @map("sparking_time_mean_hours")
+  achievedDimension     String?            @map("achieved_dimension")
+  customerId            String?            @map("customer_id")
+  itemId                String             @map("item_id")
+  assignedOperatorId    String?            @map("assigned_operator_id")
+  machineId             String?            @map("machine_id")
+  createdById            String             @map("created_by_id")
+  createdAt             DateTime           @default(now()) @map("created_at")
+  updatedAt             DateTime           @default(now()) @updatedAt @map("updated_at")
+  cuttingThickness      String?            @map("cutting_thickness")
+  imageData             String?            @map("image_data")
+  imageName             String?            @map("image_name")
+  imageMimeType         String?            @map("image_mime_type")
+  sparkingTimeOnDays    Int?               @map("sparking_time_on_days")
+  sparkingTimeOffDays   Int?               @map("sparking_time_off_days")
+  rate                  Decimal?           @map("rate") @db.Decimal(12, 4)
+  reworkRemark          String?            @map("rework_remark")
+  completedById         String?            @map("completed_by_id")
+  completedAt           DateTime?          @map("completed_at")
+  approvedById          String?            @map("approved_by_id")
+  approvedAt            DateTime?          @map("approved_at")
+  dcNumber              String?            @map("dc_number")
+  dcDate                DateTime?          @map("dc_date")
+  purchaseOrderNumber   String?            @map("purchase_order_number")
+  purchaseOrderDate     DateTime?          @map("purchase_order_date")
+  pathLength            Decimal?           @map("path_length") @db.Decimal(12, 4)
+  inspection            String?
+
+  approvedBy            User?              @relation("ApprovedJobs", fields: [approvedById], references: [id])
+  assignedOperator      User?              @relation("AssignedJobs", fields: [assignedOperatorId], references: [id])
+  completedBy           User?              @relation("CompletedJobs", fields: [completedById], references: [id])
+  createdBy             User               @relation("CreatedJobs", fields: [createdById], references: [id])
+  customer              Customer?          @relation(fields: [customerId], references: [id])
+  item                  ItemMaster         @relation(fields: [itemId], references: [id])
+  machine               Machine?           @relation(fields: [machineId], references: [id])
+  quantityEntries       JobQuantityEntry[]
+
+  @@index([jobCardNumber])
+  @@index([approvedById])
+  @@index([assignedOperatorId])
+  @@index([completedById])
+  @@index([customerId])
+  @@index([date])
+  @@index([itemId])
+  @@index([machineId])
+  @@index([status])
+  @@map("job_cards")
+}
+
+model JobQuantityEntry {
+  id String @id @default(cuid())
+
+  jobCardId      String @map("job_card_id")
+  quantityNumber Int    @map("quantity_number")
+
+  settingTimeOnHours   Float? @map("setting_time_on_hours")
+  settingTimeOffHours  Float? @map("setting_time_off_hours")
+  settingTimeMeanHours Float? @map("setting_time_mean_hours")
+
+  loadingTimeOnHours   Float? @map("loading_time_on_hours")
+  loadingTimeOffHours  Float? @map("loading_time_off_hours")
+  loadingTimeMeanHours Float? @map("loading_time_mean_hours")
+
+  sparkingTimeOnDays    Int?   @map("sparking_time_on_days")
+  sparkingTimeOffDays   Int?   @map("sparking_time_off_days")
+  sparkingTimeOnHours   Float? @map("sparking_time_on_hours")
+  sparkingTimeOffHours  Float? @map("sparking_time_off_hours")
+  sparkingTimeMeanHours Float? @map("sparking_time_mean_hours")
+
+  achievedDimension String? @map("achieved_dimension")
+  remarks           String?
+
+  afterImageData      String? @map("after_image_data")
+  afterImageName      String? @map("after_image_name")
+  afterImageMimeType  String? @map("after_image_mime_type")
+
+  completedById String?   @map("completed_by_id")
+  completedAt   DateTime? @map("completed_at")
+
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @default(now()) @updatedAt @map("updated_at")
+
+  jobCard     JobCard @relation(fields: [jobCardId], references: [id], onDelete: Cascade)
+  completedBy User?   @relation(fields: [completedById], references: [id])
+
+  @@unique([jobCardId, quantityNumber])
+  @@index([jobCardId])
+  @@index([completedById])
+  @@map("job_quantity_entries")
+}
+
+enum Role {
+  SUPER_ADMIN
+  ADMIN
+  OPERATOR
+}
+
+enum UserStatus {
+  ACTIVE
+  INACTIVE
+}
+
+enum JobStatus {
+  ASSIGNED
+  IN_PROGRESS
+  COMPLETED
+  CANCELLED
+  PENDING_APPROVAL
+  REWORK
+}

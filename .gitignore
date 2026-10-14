@@ -1,0 +1,30 @@
+# dependencies
+node_modules/
+client/node_modules/
+server/node_modules/
+
+# builds
+client/dist/
+client/renderer-dist/
+client/release/
+dist/
+
+# env/secrets
+.env
+.env.*
+!server/.env.example
+server/.env
+client/.env
+
+# local/editor/system
+.agents/
+.codex/
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+
+# logs/cache
+*.log
+npm-debug.log*
+.cache/
