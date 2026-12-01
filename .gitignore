@@ -6,6 +6,7 @@ server/node_modules/
 # builds
 client/dist/
 client/renderer-dist/
+client/mobile-dist/
 client/release/
 dist/
 
@@ -28,3 +29,11 @@ Thumbs.db
 *.log
 npm-debug.log*
 .cache/
+# Local environment backups
+server/.env.backup
+client/.env.mobile
+
+# Android local backups
+client/android/app/build.gradle.backup
+client/android/app/build.gradle.before-signing
+client/capacitor.config.json.backup

@@ -3,7 +3,7 @@ import { Download, Filter } from 'lucide-react';
 import { api, API_URL } from '../api/client';
 import StatusBadge from '../components/StatusBadge';
 
-const statuses = ['ASSIGNED', 'IN_PROGRESS', 'PENDING_APPROVAL', 'REWORK', 'COMPLETED', 'CANCELLED'];
+const statuses = ['ASSIGNED', 'IN_PROGRESS', 'PENDING_APPROVAL', 'WAITING_FOR_REVIEW', 'REWORK', 'COMPLETED', 'CANCELLED'];
 const sortOptions = [
   ['date', 'Date'],
   ['jobCardNumber', 'Job card no'],

@@ -6,7 +6,7 @@ import { requireAuth, requireRoles } from '../middleware/auth.js';
 const router = express.Router();
 router.use(requireAuth, requireRoles('SUPER_ADMIN', 'ADMIN'));
 
-const validStatuses = ['ASSIGNED', 'IN_PROGRESS', 'PENDING_APPROVAL', 'REWORK', 'COMPLETED', 'CANCELLED'];
+const validStatuses = ['ASSIGNED', 'IN_PROGRESS', 'PENDING_APPROVAL', 'WAITING_FOR_REVIEW', 'REWORK', 'COMPLETED', 'CANCELLED'];
 const sortAccessors = {
   jobCardNumber: row => row.jobCardNumber,
   date: row => row.dateValue,

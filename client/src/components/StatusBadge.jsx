@@ -11,6 +11,7 @@ const styles = {
   ASSIGNED: 'border-blue-200 bg-blue-50 text-blue-700',
   IN_PROGRESS: 'border-emerald-200 bg-emerald-50 text-emerald-700',
   PENDING_APPROVAL: 'border-amber-200 bg-amber-50 text-amber-700',
+  WAITING_FOR_REVIEW: 'border-purple-200 bg-purple-50 text-purple-700',
   REWORK: 'border-orange-200 bg-orange-50 text-orange-700',
   COMPLETED: 'border-indigo-200 bg-indigo-50 text-indigo-700',
   CANCELLED: 'border-rose-200 bg-rose-50 text-rose-700',
@@ -36,6 +37,7 @@ function normalize(value) {
 }
 
 function formatLabel(value) {
+  if (value === 'WAITING_FOR_REVIEW') return 'Wait For Review';
   return String(value || '').replace(/_/g, ' ').toLowerCase().replace(/\b\w/g, char => char.toUpperCase());
 }
 

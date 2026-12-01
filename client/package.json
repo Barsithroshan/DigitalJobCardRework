@@ -1,20 +1,20 @@
 {
   "name": "digital-job-card-system-client",
-"version": "1.0.0",
-"main": "electron/main.js",
-"type": "module",
- "scripts": {
-  "dev": "vite --host 0.0.0.0",
-  "build": "vite build",
-  "preview": "vite preview",
-  "electron": "electron .",
-  "dist": "electron-builder"
-
+  "version": "1.0.0",
+  "main": "electron/main.js",
+  "type": "module",
+  "scripts": {
+    "dev": "vite --host 0.0.0.0",
+    "build": "vite build",
+    "build:mobile": "vite build --mode mobile",
+    "preview": "vite preview",
+    "electron": "electron .",
+    "dist": "electron-builder"
   },
   "dependencies": {
-    "@capacitor/android": "^8.4.2",
-    "@capacitor/cli": "^8.4.2",
-    "@capacitor/core": "^8.4.2",
+    "@capacitor/android": "^8.6.0",
+    "@capacitor/core": "^8.6.0",
+    "@capacitor/ios": "^8.6.0",
     "axios": "1.7.7",
     "lucide-react": "0.468.0",
     "react": "18.3.1",
@@ -22,6 +22,7 @@
     "react-router-dom": "6.28.0"
   },
   "devDependencies": {
+    "@capacitor/cli": "^8.6.0",
     "autoprefixer": "10.4.20",
     "electron": "^43.2.0",
     "electron-builder": "^26.15.3",
@@ -29,48 +30,54 @@
     "tailwindcss": "3.4.15",
     "vite": "6.0.1"
   },
-"build": {
-  "appId": "com.digitaljobcard.system",
-  "productName": "Digital Job Card System",
-  "asar": true,
-  "disableDefaultIgnoredFiles": true,
-  "files": [
-    {
-      "from": "renderer-dist",
-      "to": "dist",
-      "filter": ["**/*"]
+  "build": {
+    "appId": "com.digitaljobcard.system",
+    "productName": "Digital Job Card System",
+    "asar": true,
+    "disableDefaultIgnoredFiles": true,
+    "files": [
+      {
+        "from": "renderer-dist",
+        "to": "dist",
+        "filter": [
+          "**/*"
+        ]
+      },
+      "electron/**/*",
+      "package.json"
+    ],
+    "extraResources": [
+      {
+        "from": "resources/node-runtime",
+        "to": "node-runtime",
+        "filter": [
+          "node.exe"
+        ]
+      },
+      {
+        "from": "../server",
+        "to": "server",
+        "filter": [
+          "src/**/*",
+          "prisma/**/*",
+          "package.json",
+          ".env"
+        ]
+      },
+      {
+        "from": "../server/node_modules",
+        "to": "server/node_modules",
+        "filter": [
+          "**/*"
+        ]
+      }
+    ],
+    "directories": {
+      "buildResources": "build",
+      "output": "release"
     },
-    "electron/**/*",
-    "package.json"
-  ],
-  "extraResources": [
-    {
-      "from": "resources/node-runtime",
-      "to": "node-runtime",
-      "filter": ["node.exe"]
-    },
-    {
-      "from": "../server",
-      "to": "server",
-      "filter": [
-        "src/**/*",
-        "prisma/**/*",
-        "package.json",
-        ".env"
-      ]
-    },
-    {
-      "from": "../server/node_modules",
-      "to": "server/node_modules",
-      "filter": ["**/*"]
+    "win": {
+      "target": "nsis"
     }
-  ],
-  "directories": {
-    "buildResources": "build",
-    "output": "release"
-  },
-  "win": {
-    "target": "nsis"
   }
-}
 }

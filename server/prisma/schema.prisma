@@ -1,5 +1,6 @@
 generator client {
-  provider = "prisma-client-js"
+  provider      = "prisma-client-js"
+  binaryTargets = ["native", "darwin-arm64", "windows"]
 }
 
 datasource db {
@@ -113,6 +114,8 @@ model JobCard {
   reworkRemark          String?            @map("rework_remark")
   completedById         String?            @map("completed_by_id")
   completedAt           DateTime?          @map("completed_at")
+  startedAt             DateTime?          @map("started_at")
+  endedAt               DateTime?          @map("ended_at")
   approvedById          String?            @map("approved_by_id")
   approvedAt            DateTime?          @map("approved_at")
   dcNumber              String?            @map("dc_number")
@@ -121,6 +124,11 @@ model JobCard {
   purchaseOrderDate     DateTime?          @map("purchase_order_date")
   pathLength            Decimal?           @map("path_length") @db.Decimal(12, 4)
   inspection            String?
+  revision              String             @default("A")
+  parentJobCardId       String?            @map("parent_job_card_id")
+  isLatestRevision      Boolean            @default(true) @map("is_latest_revision")
+  defectiveQuantity     Int?               @default(0) @map("defective_quantity")
+  isReworkResolved      Boolean            @default(false) @map("is_rework_resolved")
 
   approvedBy            User?              @relation("ApprovedJobs", fields: [approvedById], references: [id])
   assignedOperator      User?              @relation("AssignedJobs", fields: [assignedOperatorId], references: [id])
@@ -130,6 +138,8 @@ model JobCard {
   item                  ItemMaster         @relation(fields: [itemId], references: [id])
   machine               Machine?           @relation(fields: [machineId], references: [id])
   quantityEntries       JobQuantityEntry[]
+  parentJobCard         JobCard?           @relation("RevisionHistory", fields: [parentJobCardId], references: [id])
+  childRevisions        JobCard[]          @relation("RevisionHistory")
 
   @@index([jobCardNumber])
   @@index([approvedById])
@@ -140,6 +150,7 @@ model JobCard {
   @@index([itemId])
   @@index([machineId])
   @@index([status])
+  @@index([parentJobCardId])
   @@map("job_cards")
 }
 
@@ -165,6 +176,8 @@ model JobQuantityEntry {
 
   achievedDimension String? @map("achieved_dimension")
   remarks           String?
+  isDefective       Boolean @default(false) @map("is_defective")
+  defectRemark      String? @map("defect_remark")
 
   afterImageData      String? @map("after_image_data")
   afterImageName      String? @map("after_image_name")
@@ -202,5 +215,6 @@ enum JobStatus {
   COMPLETED
   CANCELLED
   PENDING_APPROVAL
+  WAITING_FOR_REVIEW
   REWORK
 }

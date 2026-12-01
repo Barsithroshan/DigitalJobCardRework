@@ -1,10 +1,10 @@
 apply plugin: 'com.android.application'
 
 android {
-    namespace = "com.example.app"
+    namespace = "com.digital.jobcardsystem"
     compileSdk = rootProject.ext.compileSdkVersion
     defaultConfig {
-        applicationId "com.example.app"
+        applicationId "com.digital.jobcardsystem"
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
         versionCode 1
@@ -16,8 +16,33 @@ android {
             ignoreAssetsPattern = '!.svn:!.git:!.ds_store:!*.scc:.*:!CVS:!thumbs.db:!picasa.ini:!*~'
         }
     }
+    def releaseKeystore = System.getenv("DIGITALJOBCARD_KEYSTORE")
+    def releaseStorePassword = System.getenv("DIGITALJOBCARD_STORE_PASSWORD")
+    def releaseKeyAlias = System.getenv("DIGITALJOBCARD_KEY_ALIAS")
+    def releaseKeyPassword = System.getenv("DIGITALJOBCARD_KEY_PASSWORD")
+    def hasReleaseSigning = (
+        releaseKeystore != null && !releaseKeystore.trim().isEmpty() &&
+        releaseStorePassword != null && !releaseStorePassword.isEmpty() &&
+        releaseKeyAlias != null && !releaseKeyAlias.trim().isEmpty() &&
+        releaseKeyPassword != null && !releaseKeyPassword.isEmpty()
+    )
+
+    if (hasReleaseSigning) {
+        signingConfigs {
+            release {
+                storeFile file(releaseKeystore)
+                storePassword releaseStorePassword
+                keyAlias releaseKeyAlias
+                keyPassword releaseKeyPassword
+            }
+        }
+    }
+
     buildTypes {
         release {
+            if (hasReleaseSigning) {
+                signingConfig signingConfigs.release
+            }
             minifyEnabled false
             proguardFiles getDefaultProguardFile('proguard-android.txt'), 'proguard-rules.pro'
         }

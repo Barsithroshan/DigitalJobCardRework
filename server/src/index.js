@@ -16,7 +16,30 @@ const app = express();
 const port = process.env.PORT || 5000;
 
 app.use(helmet());
-app.use(cors({ origin: process.env.CLIENT_ORIGIN || 'http://localhost:5173' }));
+
+const allowedOrigins = new Set([
+  'https://digitaljobcard.camarctoolings.com',
+  'http://localhost:5173',
+  'https://localhost:5173',
+  'https://localhost',
+  'capacitor://localhost',
+
+  ...(process.env.CLIENT_ORIGIN || '')
+    .split(',')
+    .map(origin => origin.trim())
+    .filter(Boolean)
+]);
+
+app.use(cors({
+  origin: (origin, callback) => {
+    if (!origin || allowedOrigins.has(origin)) {
+      return callback(null, true);
+    }
+
+    return callback(new Error(`CORS blocked origin: ${origin}`));
+  }
+}));
+
 app.use(express.json({ limit: '10mb' }));
 app.use(morgan('dev'));
 

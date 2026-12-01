@@ -16,6 +16,7 @@ const statuses = [
   'ASSIGNED',
   'IN_PROGRESS',
   'PENDING_APPROVAL',
+  'WAITING_FOR_REVIEW',
   'COMPLETED',
   'CANCELLED'
 ];
@@ -23,8 +24,9 @@ const statuses = [
 const chartColors = [
   '#2563eb',
   '#10b981',
+  '#f59e0b',
+  '#8b5cf6',
   '#4f46e5',
-  '#14b8a6',
   '#64748b'
 ];
 

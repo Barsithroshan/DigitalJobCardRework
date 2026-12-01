@@ -1,5 +1,5 @@
 {
   "appId": "com.digital.jobcardsystem",
   "appName": "Digital Job Card System",
-  "webDir": "dist"
+  "webDir": "mobile-dist"
 }

@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Link, useParams } from 'react-router-dom';
+import { Link, useNavigate, useParams } from 'react-router-dom';
 import { Ban, ImagePlus, X } from 'lucide-react';
 import { api } from '../api/client';
 import StatusBadge from '../components/StatusBadge';
@@ -9,8 +9,17 @@ const maxImageBytes = 5 * 1024 * 1024;
 
 export default function JobDetails() {
   const { id } = useParams();
+  const navigate = useNavigate();
   const { user } = useAuth();
   const [job, setJob] = useState(null);
+  const [showApprovalModal, setShowApprovalModal] = useState(false);
+  const [approvalForm, setApprovalForm] = useState({
+    defectiveQuantity: 0,
+    rate: ''
+  });
+  const [approvalSaving, setApprovalSaving] = useState(false);
+  const [approvalError, setApprovalError] = useState('');
+  const [waitingReviewSaving, setWaitingReviewSaving] = useState(false);
   const [customers, setCustomers] = useState([]);
   const [items, setItems] = useState([]);
   const [loading, setLoading] = useState(true);
@@ -25,8 +34,16 @@ export default function JobDetails() {
   const [actionSaving, setActionSaving] = useState(false);
   const [editForm, setEditForm] = useState(null);
   const [selectedQuantity, setSelectedQuantity] = useState(1);
+  const [applyToAll, setApplyToAll] = useState(false);
+  const [operatorSaving, setOperatorSaving] = useState(false);
+  const [starting, setStarting] = useState(false);
+  const [operatorMessage, setOperatorMessage] = useState('');
+  const [operatorError, setOperatorError] = useState('');
   const editSectionRef = useRef(null);
   const firstEditFieldRef = useRef(null);
+  const startTriggeredRef = useRef(null);
+  const startPromiseRef = useRef(null);
+  const skipNextJobSyncRef = useRef(false);
 
 const [form, setForm] = useState({
   quantityNumber: 1,
@@ -76,6 +93,9 @@ const [form, setForm] = useState({
   }
 
   useEffect(() => {
+    startTriggeredRef.current = null;
+    startPromiseRef.current = null;
+    skipNextJobSyncRef.current = false;
     load();
 
     Promise.all([
@@ -94,6 +114,11 @@ const [form, setForm] = useState({
 
   useEffect(() => {
     if (!job) return;
+
+    if (skipNextJobSyncRef.current) {
+      skipNextJobSyncRef.current = false;
+      return;
+    }
 
     setEditForm({
       customerId: job.customerId || '',
@@ -163,6 +188,9 @@ const [form, setForm] = useState({
       );
     }
 
+    setApplyToAll(false);
+    setOperatorMessage('');
+    setOperatorError('');
   }, [job]);
 
   function openAction(actionName) {
@@ -178,6 +206,7 @@ const [form, setForm] = useState({
       response = await api.post(`/jobs/${id}/action`, {
         action: actionName,
         quantityNumber: selectedQuantity,
+        applyToAll,
         ...form
       });
     } else if (actionName === 'APPROVE') {
@@ -192,6 +221,113 @@ const [form, setForm] = useState({
     }
 
     return response;
+  }
+
+  function ensureJobStarted({ showAlertOnError = false } = {}) {
+    if (!job || !canOperatorStart) {
+      return startPromiseRef.current || Promise.resolve(job);
+    }
+
+    if (startTriggeredRef.current === job.id && startPromiseRef.current) {
+      return startPromiseRef.current;
+    }
+
+    if (startTriggeredRef.current === job.id) {
+      return Promise.resolve(job);
+    }
+
+    startTriggeredRef.current = job.id;
+    const promise = api
+      .post(`/jobs/${id}/start`)
+      .then(({ data }) => {
+        skipNextJobSyncRef.current = true;
+        setJob(prev =>
+          prev
+            ? {
+                ...prev,
+                status: data.status,
+                startedAt: data.startedAt
+              }
+            : data
+        );
+        return data;
+      })
+      .catch((err) => {
+        startTriggeredRef.current = null;
+        if (showAlertOnError) {
+          alert(err.response?.data?.message || 'Could not start this job card.');
+        }
+        return null;
+      })
+      .finally(() => {
+        if (startPromiseRef.current === promise) {
+          startPromiseRef.current = null;
+        }
+      });
+
+    startPromiseRef.current = promise;
+    return promise;
+  }
+
+  async function handleStartJob() {
+    setStarting(true);
+    try {
+      await ensureJobStarted({ showAlertOnError: true });
+    } finally {
+      setStarting(false);
+    }
+  }
+
+  async function handleApprovalSubmit(e) {
+    e.preventDefault();
+    setApprovalSaving(true);
+    setApprovalError('');
+
+    try {
+      const defQty = Number(approvalForm.defectiveQuantity || 0);
+      if (!Number.isInteger(defQty) || defQty < 0) {
+        setApprovalError('Total Defected must be a non-negative whole number.');
+        setApprovalSaving(false);
+        return;
+      }
+      if (defQty > Number(job.quantity || 0)) {
+        setApprovalError(`Total Defected cannot exceed Total Quantity (${job.quantity}).`);
+        setApprovalSaving(false);
+        return;
+      }
+      if (!approvalForm.rate || Number(approvalForm.rate) <= 0) {
+        setApprovalError('Please enter a valid rate.');
+        setApprovalSaving(false);
+        return;
+      }
+
+      await api.post(`/jobs/${id}/action`, {
+        action: 'APPROVE',
+        rate: Number(approvalForm.rate),
+        defectiveQuantity: defQty
+      });
+
+      setShowApprovalModal(false);
+      await load();
+    } catch (err) {
+      setApprovalError(err.response?.data?.message || 'Could not complete and approve job card.');
+    } finally {
+      setApprovalSaving(false);
+    }
+  }
+
+  async function handleWaitForReview() {
+    setWaitingReviewSaving(true);
+    try {
+      await api.post(`/jobs/${id}/action`, {
+        action: 'WAIT_FOR_REVIEW'
+      });
+      await load();
+    } catch (err) {
+      alert(err.response?.data?.message || 'Could not place job card in review.');
+    } finally {
+      setWaitingReviewSaving(false);
+    }
   }
 
   async function submitAction(e) {
@@ -265,6 +401,7 @@ const [form, setForm] = useState({
   const reader = new FileReader();
 
   reader.onload = () => {
+    ensureJobStarted();
     setForm({
       ...form,
       afterImageData: reader.result,
@@ -396,9 +533,86 @@ function removeAfterImage() {
     !isReadOnly &&
     ['ASSIGNED', 'IN_PROGRESS'].includes(job.status);
 
+  const canOperatorStart =
+    canOperatorComplete && !job.startedAt;
+
   const canApprove =
     isAdmin &&
-    job.status === 'PENDING_APPROVAL';
+    ['PENDING_APPROVAL', 'WAITING_FOR_REVIEW'].includes(job.status);
+
+  const formatTimestamp = (value, fallback) => {
+    if (!value) return fallback;
+    const parsed = new Date(value);
+    return Number.isNaN(parsed.getTime())
+      ? fallback
+      : parsed.toLocaleString();
+  };
+
+  const formatJobDuration = (startedAt, endedAt) => {
+    if (!startedAt || !endedAt) return null;
+    const startMs = new Date(startedAt).getTime();
+    const endMs = new Date(endedAt).getTime();
+    if (!Number.isFinite(startMs) || !Number.isFinite(endMs) || endMs < startMs) {
+      return null;
+    }
+
+    const totalSeconds = Math.floor((endMs - startMs) / 1000);
+    const days = Math.floor(totalSeconds / 86400);
+    const hours = Math.floor((totalSeconds % 86400) / 3600);
+    const minutes = Math.floor((totalSeconds % 3600) / 60);
+    const seconds = totalSeconds % 60;
+
+    const parts = [];
+    if (days > 0) parts.push(`${days}d`);
+    if (hours > 0 || days > 0) parts.push(`${hours}h`);
+    if (minutes > 0 || hours > 0 || days > 0) parts.push(`${minutes}m`);
+    parts.push(`${seconds}s`);
+    return parts.join(' ');
+  };
+
+  const renderJobCardTimestamps = () => {
+    const totalDuration = formatJobDuration(job.startedAt, job.endedAt);
+
+    return (
+      <div
+        className={`mb-4 grid gap-3 sm:grid-cols-2 ${
+          totalDuration ? 'lg:grid-cols-3' : ''
+        }`}
+      >
+        <div className="rounded-xl bg-gray-50 p-3">
+          <p className="text-xs font-bold uppercase text-gray-500">
+            Job Card Start Date &amp; Time
+          </p>
+
+          <p className="mt-1 font-bold text-gray-900">
+            {formatTimestamp(job.startedAt, 'Not Started')}
+          </p>
+        </div>
+
+        <div className="rounded-xl bg-gray-50 p-3">
+          <p className="text-xs font-bold uppercase text-gray-500">
+            Job Card End Date &amp; Time
+          </p>
+
+          <p className="mt-1 font-bold text-gray-900">
+            {formatTimestamp(job.endedAt, 'Not Completed')}
+          </p>
+        </div>
+
+        {totalDuration && (
+          <div className="rounded-xl bg-gray-50 p-3">
+            <p className="text-xs font-bold uppercase text-gray-500">
+              Total Duration
+            </p>
+
+            <p className="mt-1 font-black text-gray-900">
+              {totalDuration}
+            </p>
+          </div>
+        )}
+      </div>
+    );
+  };
 
   const toMinutes = (hours) => {
     const value = Number(hours || 0);
@@ -545,7 +759,9 @@ const formatHoursMinutes = (hours) => {
   afterImageMimeType: '',
 
   achievedDimension: '',
-  remarks: ''
+  remarks: '',
+  isDefective: false,
+  defectRemark: ''
 });
 
 
@@ -598,7 +814,13 @@ const formFromQuantityEntry = (entry) => ({
     entry.achievedDimension ?? '',
 
   remarks:
-    entry.remarks ?? ''
+    entry.remarks ?? '',
+
+  isDefective:
+    Boolean(entry.isDefective),
+
+  defectRemark:
+    entry.defectRemark ?? ''
 });
 
 
@@ -613,10 +835,86 @@ const getQuantityEntry = (quantityNumber) => {
 };
 
 
+const getEligibleQuantities = () => {
+  const completedEntries = job?.quantityEntries?.filter(entry => entry.completedAt) || [];
+  const totalQty = Number(job?.quantity || 1);
+  return Array.from({ length: totalQty }, (_, index) => index + 1)
+    .filter(qNum => !completedEntries.some(entry => entry.quantityNumber === qNum));
+};
+
+const handleApplyToAllChange = (e) => {
+  const willCheck = e.target.checked;
+  setOperatorError('');
+  setOperatorMessage('');
+
+  if (!willCheck) {
+    setApplyToAll(false);
+    return;
+  }
+
+  const eligible = getEligibleQuantities();
+  if (eligible.length === 0) {
+    const msg = 'No incomplete quantities are available to update.';
+    setOperatorError(msg);
+    alert(msg);
+    setApplyToAll(false);
+    return;
+  }
+
+  const count = eligible.length;
+  const qtyWord = count === 1 ? 'quantity' : 'quantities';
+  const confirmed = window.confirm(
+    `Apply these values to all ${count} ${qtyWord}? Each quantity will retain its own completion record.`
+  );
+
+  if (confirmed) {
+    setApplyToAll(true);
+  } else {
+    setApplyToAll(false);
+  }
+};
+
+const handleOperatorSubmit = async () => {
+  setOperatorSaving(true);
+  setOperatorError('');
+  setOperatorMessage('');
+
+  try {
+    if (startPromiseRef.current) {
+      await startPromiseRef.current;
+    }
+
+    const res = await api.post(`/jobs/${id}/action`, {
+      action: 'SAVE',
+      quantityNumber: selectedQuantity,
+      applyToAll,
+      ...form
+    });
+
+    if (applyToAll && res.data?.message) {
+      setOperatorMessage(res.data.message);
+    } else {
+      setOperatorMessage(`Quantity ${selectedQuantity} completed successfully.`);
+    }
+
+    setApplyToAll(false);
+    await load();
+  } catch (err) {
+    const msg = err.response?.data?.message || 'Could not complete operator entry.';
+    setOperatorError(msg);
+    alert(msg);
+  } finally {
+    setOperatorSaving(false);
+  }
+};
+
 const handleQuantityChange = (value) => {
   const quantityNumber = Number(value);
 
   setSelectedQuantity(quantityNumber);
+  setApplyToAll(false);
+  setOperatorMessage('');
+  setOperatorError('');
 
   const entry =
     getQuantityEntry(quantityNumber);
@@ -648,6 +946,8 @@ const handleQuantityChange = (value) => {
    * will NOT be cleared.
    */
   const setTimingValue = (field, value, key) => {
+    ensureJobStarted();
+
     const next = {
       ...form,
       [field]: value
@@ -701,16 +1001,53 @@ const handleQuantityChange = (value) => {
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          <StatusBadge status={job.status} />
-
-          {canApprove && (
+          {canOperatorStart && (
             <button
               type="button"
-              className="btn bg-emerald-600 text-white hover:bg-emerald-700 shadow-soft shadow-emerald-200"
-              onClick={() => openAction('APPROVE')}
+              className="btn btn-primary"
+              onClick={handleStartJob}
+              disabled={starting}
             >
-              Approve
+              {starting ? 'Starting...' : 'Start Job'}
             </button>
+          )}
+
+          {isAdmin && job.status === 'COMPLETED' && (job.defectiveQuantity || 0) > 0 && !job.isReworkResolved && (
+            <button
+              type="button"
+              className="btn bg-orange-600 text-white hover:bg-orange-700 shadow-soft shadow-orange-200"
+              onClick={() => navigate(`/create-job?originalJobCardId=${job.id}`)}
+            >
+              Create Rework Job Card
+            </button>
+          )}
+
+          {canApprove && (
+            <>
+              <button
+                type="button"
+                className="btn border-purple-200 bg-purple-50 text-purple-700 hover:bg-purple-100 shadow-soft"
+                onClick={handleWaitForReview}
+                disabled={waitingReviewSaving}
+              >
+                {waitingReviewSaving ? 'Updating...' : 'Wait For Review'}
+              </button>
+
+              <button
+                type="button"
+                className="btn bg-emerald-600 text-white hover:bg-emerald-700 shadow-soft shadow-emerald-200"
+                onClick={() => {
+                  setApprovalError('');
+                  setApprovalForm({
+                    defectiveQuantity: job.defectiveQuantity ?? 0,
+                    rate: job.rate || ''
+                  });
+                  setShowApprovalModal(true);
+                }}
+              >
+                Fully Completed
+              </button>
+            </>
           )}
 
           {canCancel && (
@@ -732,56 +1069,113 @@ const handleQuantityChange = (value) => {
         </div>
       </div>
 
-      {actionModal && (
+      {showApprovalModal && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/50 p-4">
           <form
-            className="w-full max-w-md rounded-lg border border-slate-200 bg-white p-5 shadow-premium"
-            onSubmit={submitAction}
+            className="w-full max-w-lg rounded-xl border border-slate-200 bg-white p-6 shadow-premium space-y-4"
+            onSubmit={handleApprovalSubmit}
           >
-            <h2 className="text-lg font-black">
-              Approve Job Card
-            </h2>
+            <div>
+              <p className="eyebrow">Approval Stage</p>
+              <h2 className="text-xl font-black text-slate-950">
+                Final Completion & Approval
+              </h2>
+              <p className="mt-1 text-xs font-semibold text-slate-500">
+                Review total quantity, record defective quantities, and enter the rate to fully complete this job card.
+              </p>
+            </div>
 
-            <label className="mt-4 block">
-              <span className="mb-1 block text-xs font-extrabold uppercase tracking-wide text-slate-500">
-                Rate *
-              </span>
+            <div className="grid gap-4 sm:grid-cols-2">
+              <label className="block">
+                <span className="mb-1 block text-xs font-extrabold uppercase tracking-wide text-slate-500">
+                  Total Quantity
+                </span>
+                <input
+                  type="text"
+                  readOnly
+                  className="input bg-slate-100 font-bold text-slate-700"
+                  value={job.quantity}
+                />
+              </label>
 
-              <input
-                autoFocus
-                required
-                className="input"
-                type="number"
-                min="0.01"
-                step="0.01"
-                value={actionValue}
-                onChange={e =>
-                  setActionValue(e.target.value)
-                }
-              />
-            </label>
+              <label className="block">
+                <span className="mb-1 block text-xs font-extrabold uppercase tracking-wide text-slate-500">
+                  Total Defected *
+                </span>
+                <input
+                  autoFocus
+                  required
+                  type="number"
+                  min="0"
+                  max={job.quantity}
+                  step="1"
+                  className="input font-bold text-rose-700"
+                  value={approvalForm.defectiveQuantity}
+                  onChange={e =>
+                    setApprovalForm({
+                      ...approvalForm,
+                      defectiveQuantity: e.target.value
+                    })
+                  }
+                />
+              </label>
 
-            {actionError && (
-              <p className="mt-3 text-sm font-bold text-rose-700">
-                {actionError}
+              <label className="block">
+                <span className="mb-1 block text-xs font-extrabold uppercase tracking-wide text-slate-500">
+                  Good Quantity
+                </span>
+                <input
+                  type="text"
+                  readOnly
+                  className="input bg-emerald-50 font-black text-emerald-700"
+                  value={Math.max(0, (job.quantity || 0) - Number(approvalForm.defectiveQuantity || 0))}
+                />
+              </label>
+
+              <label className="block">
+                <span className="mb-1 block text-xs font-extrabold uppercase tracking-wide text-slate-500">
+                  Rate *
+                </span>
+                <input
+                  required
+                  type="number"
+                  min="0.01"
+                  step="0.01"
+                  placeholder="e.g. 150.00"
+                  className="input font-bold text-slate-900"
+                  value={approvalForm.rate}
+                  onChange={e =>
+                    setApprovalForm({
+                      ...approvalForm,
+                      rate: e.target.value
+                    })
+                  }
+                />
+              </label>
+            </div>
+
+            {approvalError && (
+              <p className="rounded-lg bg-rose-50 p-2 text-xs font-bold text-rose-700 border border-rose-200">
+                {approvalError}
               </p>
             )}
 
-            <div className="mt-5 flex justify-end gap-2">
+            <div className="flex justify-end gap-2 pt-2 border-t border-slate-100">
               <button
                 type="button"
                 className="btn btn-secondary"
-                onClick={() => setActionModal(null)}
-                disabled={actionSaving}
+                onClick={() => setShowApprovalModal(false)}
+                disabled={approvalSaving}
               >
                 Cancel
               </button>
 
               <button
-                className="btn btn-primary"
-                disabled={actionSaving}
+                type="submit"
+                className="btn btn-primary bg-emerald-600 hover:bg-emerald-700"
+                disabled={approvalSaving}
               >
-                {actionSaving ? 'Saving...' : 'Approve'}
+                {approvalSaving ? 'Submitting...' : 'Submit & Complete'}
               </button>
             </div>
           </form>
@@ -908,23 +1302,40 @@ const handleQuantityChange = (value) => {
 
       if (!entry) {
         return (
-          <div className="rounded-xl bg-gray-50 p-4 text-sm font-bold text-gray-500">
-            Quantity {selectedQuantity} has not been completed yet.
-          </div>
+          <>
+            <div className="mb-4 rounded-xl bg-gray-50 p-4 text-sm font-bold text-gray-500">
+              Quantity {selectedQuantity} has not been completed yet.
+            </div>
+
+            {renderJobCardTimestamps()}
+          </>
         );
       }
 
       return (
         <>
           {/* Quantity completion information */}
-          <div className="mb-4 rounded-xl bg-green-50 p-3 text-sm font-bold text-green-700">
-            Quantity {selectedQuantity} completed
-            {entry.completedAt
-              ? ` on ${new Date(
-                  entry.completedAt
-                ).toLocaleString()}`
-              : ''}
+          <div className="mb-4 flex flex-wrap items-center justify-between gap-2 rounded-xl bg-green-50 p-3 text-sm font-bold text-green-700">
+            <div>
+              Quantity {selectedQuantity} completed
+              {entry.completedAt
+                ? ` on ${new Date(
+                    entry.completedAt
+                  ).toLocaleString()}`
+                : ''}
+            </div>
+            {entry.isDefective ? (
+              <span className="rounded-full bg-rose-100 px-3 py-1 text-xs font-black text-rose-700">
+                Defective (Rework Required)
+              </span>
+            ) : (
+              <span className="rounded-full bg-emerald-100 px-3 py-1 text-xs font-black text-emerald-700">
+                OK
+              </span>
+            )}
           </div>
+
+          {renderJobCardTimestamps()}
 
           {/* Completed By */}
           <div className="mb-4 rounded-xl bg-gray-50 p-3">
@@ -1213,6 +1624,28 @@ const handleQuantityChange = (value) => {
                 'Quantity',
                 job.quantity
               ],
+              ...(job.status === 'COMPLETED' ? [
+                [
+                  'Defective Qty',
+                  job.defectiveQuantity || 0
+                ],
+                [
+                  'Good Qty',
+                  Math.max(0, (job.quantity || 0) - (job.defectiveQuantity || 0))
+                ]
+              ] : []),
+              ...(job.parentJobCardId ? [
+                [
+                  'Rework of Job Card',
+                  job.parentJobCard?.jobCardNumber || job.parentJobCardId
+                ]
+              ] : []),
+              ...(job.isReworkResolved ? [
+                [
+                  'Rework Status',
+                  'Resolved'
+                ]
+              ] : []),
               [
                 'Program No',
                 job.programNumber
@@ -1633,12 +2066,13 @@ const handleQuantityChange = (value) => {
                 className="input"
                 placeholder="Achieved dimension"
                 value={form.achievedDimension}
-                onChange={e =>
+                onChange={e => {
+                  ensureJobStarted();
                   setForm({
                     ...form,
                     achievedDimension: e.target.value
-                  })
-                }
+                  });
+                }}
               />
 
               {/* Remarks */}
@@ -1646,25 +2080,55 @@ const handleQuantityChange = (value) => {
                 className="input min-h-24"
                 placeholder="Remarks"
                 value={form.remarks}
-                onChange={e =>
+                onChange={e => {
+                  ensureJobStarted();
                   setForm({
                     ...form,
                     remarks: e.target.value
-                  })
-                }
+                  });
+                }}
               />
 
-<button
-  onClick={() => action('SAVE')}
-  disabled={
-    !!getQuantityEntry(
-      selectedQuantity
-    )?.completedAt
-  }
-  className="btn btn-primary w-full disabled:cursor-not-allowed disabled:opacity-50"
->
-  Complete Quantity {selectedQuantity}
-</button>
+              <div className="flex items-center gap-2 pt-1 pb-1">
+                <input
+                  id="apply-to-all-checkbox"
+                  type="checkbox"
+                  className="h-4 w-4 rounded border-slate-300 text-primary-600 focus:ring-primary-500 cursor-pointer"
+                  checked={applyToAll}
+                  onChange={handleApplyToAllChange}
+                />
+                <label
+                  htmlFor="apply-to-all-checkbox"
+                  className="cursor-pointer select-none text-sm font-bold text-slate-700"
+                >
+                  Apply these values to all quantities
+                </label>
+              </div>
+
+              {operatorMessage && (
+                <div className="rounded-lg bg-green-50 p-3 text-sm font-bold text-green-700">
+                  {operatorMessage}
+                </div>
+              )}
+
+              {operatorError && (
+                <div className="rounded-lg bg-red-50 p-3 text-sm font-bold text-red-700">
+                  {operatorError}
+                </div>
+              )}
+
+              <button
+                onClick={handleOperatorSubmit}
+                disabled={
+                  operatorSaving ||
+                  (applyToAll
+                    ? getEligibleQuantities().length === 0
+                    : !!getQuantityEntry(selectedQuantity)?.completedAt)
+                }
+                className="btn btn-primary w-full disabled:cursor-not-allowed disabled:opacity-50"
+              >
+                Complete Quantity {selectedQuantity}
+              </button>
             </div>
           </div>
         )}
@@ -1985,22 +2449,39 @@ const handleQuantityChange = (value) => {
 
       if (!entry) {
         return (
-          <div className="rounded-xl bg-gray-50 p-4 text-sm font-bold text-gray-500">
-            Quantity {selectedQuantity} has not been completed yet.
-          </div>
+          <>
+            <div className="mb-4 rounded-xl bg-gray-50 p-4 text-sm font-bold text-gray-500">
+              Quantity {selectedQuantity} has not been completed yet.
+            </div>
+
+            {renderJobCardTimestamps()}
+          </>
         );
       }
 
       return (
         <>
-          <div className="mb-3 rounded-xl bg-green-50 p-3 text-sm font-bold text-green-700">
-            Quantity {selectedQuantity} completed
-            {entry.completedAt
-              ? ` on ${new Date(
-                  entry.completedAt
-                ).toLocaleString()}`
-              : ''}
+          <div className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-xl bg-green-50 p-3 text-sm font-bold text-green-700">
+            <div>
+              Quantity {selectedQuantity} completed
+              {entry.completedAt
+                ? ` on ${new Date(
+                    entry.completedAt
+                  ).toLocaleString()}`
+                : ''}
+            </div>
+            {entry.isDefective ? (
+              <span className="rounded-full bg-rose-100 px-3 py-1 text-xs font-black text-rose-700">
+                Defective (Rework Required)
+              </span>
+            ) : (
+              <span className="rounded-full bg-emerald-100 px-3 py-1 text-xs font-black text-emerald-700">
+                OK
+              </span>
+            )}
           </div>
+
+          {renderJobCardTimestamps()}
 
 
           <div className="grid gap-3 md:grid-cols-3">

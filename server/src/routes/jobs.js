@@ -14,7 +14,15 @@ const include = {
   createdBy: { select: { id: true, name: true, email: true } },
   completedBy: { select: { id: true, name: true, email: true } },
   approvedBy: { select: { id: true, name: true, email: true } },
-    quantityEntries: {
+  parentJobCard: {
+    select: {
+      id: true,
+      jobCardNumber: true,
+      quantity: true,
+      defectiveQuantity: true
+    }
+  },
+  quantityEntries: {
     orderBy: {
       quantityNumber: 'asc'
     },
@@ -31,11 +39,17 @@ const include = {
 };
 
 function responseForUser(job, user) {
+  if (!job) return job;
+  const enrichedJob = {
+    ...job,
+    defectiveQuantity: job.defectiveQuantity ?? 0
+  };
+
   if (user.role === 'OPERATOR') {
-    const { rate: _rate, ...safeJob } = job;
+    const { rate: _rate, ...safeJob } = enrichedJob;
     return safeJob;
   }
-  return job;
+  return enrichedJob;
 }
 
 router.get('/', async (req, res) => {
@@ -101,6 +115,65 @@ router.get('/next-number/:machineId', async (req, res) => {
   const jobCardNumber = await generateJobCardNumber(req.params.machineId);
 
   res.json({ jobCardNumber });
+});
+
+router.get('/rework-eligible/:machineId', async (req, res) => {
+  const { machineId } = req.params;
+
+  const eligibleJobs = await prisma.jobCard.findMany({
+    where: {
+      machineId,
+      status: 'COMPLETED',
+      defectiveQuantity: { gt: 0 },
+      isReworkResolved: false,
+      childRevisions: {
+        none: {
+          status: { not: 'CANCELLED' }
+        }
+      }
+    },
+    include: {
+      customer: true,
+      item: true,
+      machine: true
+    },
+    orderBy: {
+      createdAt: 'desc'
+    }
+  });
+
+  res.json(eligibleJobs.map(job => responseForUser(job, req.user)));
+});
+
+router.get('/rework-eligible', async (req, res) => {
+  const machineId = req.query.machineId;
+  const where = {
+    status: 'COMPLETED',
+    defectiveQuantity: { gt: 0 },
+    isReworkResolved: false,
+    childRevisions: {
+      none: {
+        status: { not: 'CANCELLED' }
+      }
+    }
+  };
+  if (machineId) {
+    where.machineId = machineId;
+  }
+
+  const eligibleJobs = await prisma.jobCard.findMany({
+    where,
+    include: {
+      customer: true,
+      item: true,
+      machine: true
+    },
+    orderBy: {
+      createdAt: 'desc'
+    }
+  });
+
+  res.json(eligibleJobs.map(job => responseForUser(job, req.user)));
 });
 
 async function linkedCustomerIdForItem(itemId) {
@@ -336,6 +409,9 @@ function buildNewJobData(
     sparkingTimeOnDays: null,
     sparkingTimeOffDays: null,
 
+    startedAt: null,
+    endedAt: null,
+
     achievedDimension: null
   };
 }
@@ -547,32 +623,69 @@ router.post(
       purchaseOrderNumber: optionalString,
       purchaseOrderDate: optionalDate,
 
-      pathLength: optionalDecimal
+      pathLength: optionalDecimal,
+      parentJobCardId: optionalNullableString,
+      reworkRemark: optionalString
     });
 
     const data = schema.parse(req.body);
 
-    const jobCardNumber =
-      await generateJobCardNumber(
-        data.machineId
-      );
+    let parentJob = null;
+    let finalQuantity = data.quantity;
 
-    await linkedCustomerIdForItem(
-      data.itemId
-    );
+    if (data.parentJobCardId) {
+      parentJob = await prisma.jobCard.findUnique({
+        where: { id: data.parentJobCardId },
+        include: {
+          childRevisions: {
+            where: { status: { not: 'CANCELLED' } }
+          }
+        }
+      });
 
-    const customerId =
-      data.customerId || null;
+      if (!parentJob) {
+        return res.status(404).json({ message: 'Original Job Card not found' });
+      }
 
+      if (parentJob.machineId !== data.machineId) {
+        return res.status(400).json({ message: 'Original Job Card does not belong to the selected machine' });
+      }
+
+      if (parentJob.status !== 'COMPLETED') {
+        return res.status(400).json({ message: 'Only fully completed Job Cards are eligible for rework' });
+      }
+
+      if (!parentJob.defectiveQuantity || parentJob.defectiveQuantity <= 0) {
+        return res.status(400).json({ message: 'Original Job Card has no recorded defective quantity' });
+      }
+
+      if (parentJob.isReworkResolved) {
+        return res.status(400).json({ message: 'Defects for this Job Card have already been resolved' });
+      }
+
+      if (parentJob.childRevisions && parentJob.childRevisions.length > 0) {
+        return res.status(400).json({ message: 'An active rework Job Card already exists for this original Job Card' });
+      }
+
+      finalQuantity = parentJob.defectiveQuantity;
+    }
+
+    const jobCardNumber = await generateJobCardNumber(data.machineId);
+
+    await linkedCustomerIdForItem(data.itemId);
+
+    const customerId = data.customerId || null;
     const assignedOperatorId =
-      req.user.role === 'OPERATOR'
-        ? req.user.id
-        : data.assignedOperatorId || null;
+      req.user.role === 'OPERATOR' ? req.user.id : data.assignedOperatorId || null;
 
     const jobData = buildNewJobData(
       {
         ...data,
-        customerId
+        quantity: finalQuantity,
+        customerId,
+        revision: 'A',
+        parentJobCardId: parentJob ? parentJob.id : null,
+        isLatestRevision: true
       },
       jobCardNumber,
       assignedOperatorId,
@@ -634,6 +747,8 @@ router.patch(
       status: z.enum([
         'ASSIGNED',
         'IN_PROGRESS',
+        'PENDING_APPROVAL',
+        'WAITING_FOR_REVIEW',
         'COMPLETED',
         'CANCELLED'
       ]).optional(),
@@ -804,6 +919,82 @@ router.patch(
   }
 );
 
+async function startJobCard(jobId, user) {
+  return prisma.$transaction(async (tx) => {
+    const lockedRows = await tx.$queryRaw`
+      SELECT id, status, assigned_operator_id, started_at
+      FROM job_cards
+      WHERE id = ${jobId}
+      FOR UPDATE
+    `;
+    const lockedJob = lockedRows[0];
+
+    if (!lockedJob) {
+      const error = new Error('Job not found');
+      error.status = 404;
+      throw error;
+    }
+
+    if (user.role === 'OPERATOR' && lockedJob.assigned_operator_id !== user.id) {
+      const error = new Error('Access denied');
+      error.status = 403;
+      throw error;
+    }
+
+    if (user.role !== 'OPERATOR') {
+      const error = new Error('Only the assigned operator can start this job card');
+      error.status = 403;
+      throw error;
+    }
+
+    if (lockedJob.status === 'CANCELLED') {
+      const error = new Error('Cancelled job cards cannot be started');
+      error.status = 400;
+      throw error;
+    }
+
+    if (!['ASSIGNED', 'IN_PROGRESS'].includes(lockedJob.status)) {
+      const error = new Error('Only an assigned or in-progress job card can be started');
+      error.status = 400;
+      throw error;
+    }
+
+    // Preserve the original start timestamp if already recorded.
+    if (lockedJob.started_at) {
+      if (lockedJob.status === 'ASSIGNED') {
+        return tx.jobCard.update({
+          where: { id: lockedJob.id },
+          data: { status: 'IN_PROGRESS' },
+          include
+        });
+      }
+
+      return tx.jobCard.findUnique({
+        where: { id: lockedJob.id },
+        include
+      });
+    }
+
+    return tx.jobCard.update({
+      where: { id: lockedJob.id },
+      data: {
+        status: 'IN_PROGRESS',
+        startedAt: new Date()
+      },
+      include
+    });
+  });
+}
+
+router.post(
+  '/:id/start',
+  requireRoles('OPERATOR', 'ADMIN', 'SUPER_ADMIN'),
+  async (req, res) => {
+    const updated = await startJobCard(req.params.id, req.user);
+    res.json(responseForUser(updated, req.user));
+  }
+);
+
 router.post(
   '/:id/cancel',
   requireRoles(
@@ -873,7 +1064,9 @@ router.post(
   async (req, res) => {
     const schema = z.object({
      action: z.enum([
+  'START',
   'SAVE',
+  'WAIT_FOR_REVIEW',
   'APPROVE'
 ]).default('SAVE'),
 
@@ -887,6 +1080,20 @@ router.post(
       z.coerce.number().int().positive().optional()
     ),
 
+    applyToAll: z.preprocess(
+      value => value === true || value === 'true',
+      z.boolean().default(false)
+    ),
+
+      defectiveQuantity: z.preprocess(
+        value =>
+          value === '' ||
+          value === null ||
+          value === undefined
+            ? undefined
+            : value,
+        z.coerce.number().int().min(0).optional()
+      ),
 
       rate: z.preprocess(
         value =>
@@ -961,6 +1168,12 @@ router.post(
         optionalString,
 
       remarks:
+        optionalString,
+
+      isDefective:
+        z.boolean().optional().default(false),
+
+      defectRemark:
         optionalString
     });
 
@@ -997,6 +1210,11 @@ router.post(
       });
     }
 
+    if (data.action === 'START') {
+      const startedJob = await startJobCard(job.id, req.user);
+      return res.json(responseForUser(startedJob, req.user));
+    }
+
   
 
     if (
@@ -1022,6 +1240,30 @@ router.post(
       });
     }
 
+    if (data.action === 'WAIT_FOR_REVIEW') {
+      if (req.user.role === 'OPERATOR') {
+        return res.status(403).json({
+          message: 'Operators cannot review jobs'
+        });
+      }
+
+      if (!['PENDING_APPROVAL', 'WAITING_FOR_REVIEW'].includes(job.status)) {
+        return res.status(400).json({
+          message: 'Only pending approval job cards can be placed in wait for review'
+        });
+      }
+
+      const updated = await prisma.jobCard.update({
+        where: { id: job.id },
+        data: {
+          status: 'WAITING_FOR_REVIEW'
+        },
+        include
+      });
+
+      return res.json(responseForUser(updated, req.user));
+    }
+
     if (data.action === 'APPROVE') {
       if (req.user.role === 'OPERATOR') {
         return res.status(403).json({
@@ -1030,35 +1272,55 @@ router.post(
         });
       }
 
-      if (job.status !== 'PENDING_APPROVAL') {
+      if (!['PENDING_APPROVAL', 'WAITING_FOR_REVIEW'].includes(job.status)) {
         return res.status(400).json({
           message:
-            'Only pending approval job cards can be approved'
+            'Only pending approval or waiting for review job cards can be approved'
         });
       }
 
-      if (data.rate === undefined) {
+      if (data.rate === undefined || data.rate === null || data.rate === '') {
         return res.status(400).json({
           message:
-            'Rate is mandatory when approving a job card'
+            'Rate is mandatory when completing a job card'
         });
       }
 
-      const updated =
-        await prisma.jobCard.update({
-          where: {
-            id: job.id
-          },
+      const defectiveQty = Number(data.defectiveQuantity ?? 0);
+      if (!Number.isInteger(defectiveQty) || defectiveQty < 0) {
+        return res.status(400).json({
+          message: 'Total Defected must be a non-negative whole number'
+        });
+      }
 
+      if (defectiveQty > job.quantity) {
+        return res.status(400).json({
+          message: `Total Defected (${defectiveQty}) cannot exceed Total Quantity (${job.quantity})`
+        });
+      }
+
+      const updated = await prisma.$transaction(async (tx) => {
+        const completedJob = await tx.jobCard.update({
+          where: { id: job.id },
           data: {
             status: 'COMPLETED',
             rate: data.rate,
+            defectiveQuantity: defectiveQty,
             approvedById: req.user.id,
             approvedAt: new Date()
           },
-
           include
         });
+
+        if (job.parentJobCardId) {
+          await tx.jobCard.update({
+            where: { id: job.parentJobCardId },
+            data: { isReworkResolved: true }
+          });
+        }
+
+        return completedJob;
+      });
 
       return res.json(
         responseForUser(
@@ -1102,73 +1364,6 @@ const completedEntries =
   existingEntries.filter(
     entry => entry.completedAt !== null
   );
-
-let quantityNumber =
-  data.quantityNumber;
-
-/*
- * If frontend doesn't send quantityNumber,
- * automatically select the first incomplete quantity.
- */
-if (quantityNumber === undefined) {
-  quantityNumber = Array.from(
-    {
-      length: job.quantity
-    },
-    (_, index) => index + 1
-  ).find(number =>
-    !completedEntries.some(
-      entry =>
-        entry.quantityNumber === number
-    )
-  );
-}
-
-/*
- * All quantities already completed.
- */
-if (!quantityNumber) {
-  return res.status(400).json({
-    message:
-      'All quantities have already been completed'
-  });
-}
-
-/*
- * Prevent invalid quantity numbers.
- *
- * Example:
- * Job quantity = 5
- *
- * quantityNumber = 6 -> rejected
- */
-if (quantityNumber > job.quantity) {
-  return res.status(400).json({
-    message:
-      `Quantity ${quantityNumber} is invalid. ` +
-      `This job has only ${job.quantity} ` +
-      `${job.quantity === 1
-        ? 'quantity'
-        : 'quantities'}.`
-  });
-}
-
-/*
- * Prevent completing the same quantity again.
- */
-const alreadyCompleted =
-  existingEntries.find(
-    entry =>
-      entry.quantityNumber === quantityNumber &&
-      entry.completedAt !== null
-  );
-
-if (alreadyCompleted) {
-  return res.status(400).json({
-    message:
-      `Quantity ${quantityNumber} is already completed`
-  });
-}
 
 /*
  * Setting Time + Loading Time are required
@@ -1236,6 +1431,270 @@ const sparkingTimeMeanHours =
     data.sparkingTimeOffHours
   ) ?? data.sparkingTimeMeanHours;
 
+if (data.applyToAll) {
+  /*
+   * BULK OPERATOR ENTRY
+   * Apply values to all eligible (incomplete) quantities.
+   * Safeguard already completed quantities - NEVER overwrite them.
+   */
+  const eligibleQuantities = Array.from(
+    { length: job.quantity },
+    (_, index) => index + 1
+  ).filter(
+    qNumber =>
+      !completedEntries.some(
+        entry => entry.quantityNumber === qNumber
+      )
+  );
+
+  if (eligibleQuantities.length === 0) {
+    return res.status(400).json({
+      message: 'No incomplete quantities are available to update'
+    });
+  }
+
+  const result = await prisma.$transaction(async transaction => {
+    // 1. Acquire row-level lock on the parent Job Card in PostgreSQL
+    const lockedRows = await transaction.$queryRaw`
+      SELECT id, status, quantity, started_at, ended_at FROM job_cards WHERE id = ${job.id} FOR UPDATE
+    `;
+    const lockedJob = lockedRows[0];
+
+    if (!lockedJob) {
+      const error = new Error('Job not found');
+      error.status = 404;
+      throw error;
+    }
+
+    if (!['ASSIGNED', 'IN_PROGRESS'].includes(lockedJob.status)) {
+      const error = new Error('Only an assigned or in-progress job card can be completed');
+      error.status = 400;
+      throw error;
+    }
+
+    // 2. Re-read and validate quantity-entry completion states inside the transaction
+    const currentEntries = await transaction.jobQuantityEntry.findMany({
+      where: { jobCardId: lockedJob.id }
+    });
+
+    const currentCompletedSet = new Set(
+      currentEntries
+        .filter(entry => entry.completedAt !== null)
+        .map(entry => entry.quantityNumber)
+    );
+
+    const targets = Array.from(
+      { length: lockedJob.quantity },
+      (_, index) => index + 1
+    ).filter(
+      qNumber => !currentCompletedSet.has(qNumber)
+    );
+
+    if (targets.length === 0) {
+      const error = new Error('No incomplete quantities are available to update');
+      error.status = 400;
+      throw error;
+    }
+
+    const now = new Date();
+    const savedEntries = [];
+
+    for (const qNumber of targets) {
+      const entryPayload = {
+        settingTimeOnHours: data.settingTimeOnHours,
+        settingTimeOffHours: data.settingTimeOffHours,
+        settingTimeMeanHours,
+        loadingTimeOnHours: data.loadingTimeOnHours,
+        loadingTimeOffHours: data.loadingTimeOffHours,
+        loadingTimeMeanHours,
+        sparkingTimeOnDays: data.sparkingTimeOnDays,
+        sparkingTimeOffDays: data.sparkingTimeOffDays,
+        sparkingTimeOnHours: data.sparkingTimeOnHours,
+        sparkingTimeOffHours: data.sparkingTimeOffHours,
+        sparkingTimeMeanHours,
+        achievedDimension: data.achievedDimension,
+        remarks: data.remarks,
+        isDefective: Boolean(data.isDefective),
+        defectRemark: data.defectRemark || null,
+        afterImageData: data.afterImageData,
+        afterImageName: data.afterImageName,
+        afterImageMimeType: data.afterImageMimeType,
+        completedById: req.user.id,
+        completedAt: now
+      };
+
+      const entry = await transaction.jobQuantityEntry.upsert({
+        where: {
+          jobCardId_quantityNumber: {
+            jobCardId: job.id,
+            quantityNumber: qNumber
+          }
+        },
+        create: {
+          jobCardId: job.id,
+          quantityNumber: qNumber,
+          ...entryPayload
+        },
+        update: entryPayload,
+        include: {
+          completedBy: {
+            select: {
+              id: true,
+              name: true,
+              email: true
+            }
+          }
+        }
+      });
+
+      savedEntries.push(entry);
+    }
+
+    const completedCount = await transaction.jobQuantityEntry.count({
+      where: {
+        jobCardId: job.id,
+        completedAt: { not: null }
+      }
+    });
+
+    const allQuantitiesCompleted = completedCount >= job.quantity;
+
+    const updated = await transaction.jobCard.update({
+      where: { id: job.id },
+      data: {
+        status: allQuantitiesCompleted ? 'PENDING_APPROVAL' : 'IN_PROGRESS',
+        settingTimeOnHours: data.settingTimeOnHours,
+        settingTimeOffHours: data.settingTimeOffHours,
+        settingTimeMeanHours,
+        settingTimeHours: settingTimeMeanHours,
+        loadingTimeOnHours: data.loadingTimeOnHours,
+        loadingTimeOffHours: data.loadingTimeOffHours,
+        loadingTimeMeanHours,
+        loadingTimeHours: loadingTimeMeanHours,
+        sparkingTimeOnDays: data.sparkingTimeOnDays,
+        sparkingTimeOffDays: data.sparkingTimeOffDays,
+        sparkingTimeOnHours: data.sparkingTimeOnHours,
+        sparkingTimeOffHours: data.sparkingTimeOffHours,
+        sparkingTimeMeanHours,
+        sparkingTimeHours: sparkingTimeMeanHours,
+        achievedDimension: data.achievedDimension ?? job.achievedDimension,
+        remarks: data.remarks || job.remarks,
+        ...(allQuantitiesCompleted
+          ? {
+              completedById: req.user.id,
+              completedAt: now,
+              // Record end timestamp only when started and never overwrite an existing one.
+              ...(lockedJob.started_at && !lockedJob.ended_at
+                ? { endedAt: now }
+                : {})
+            }
+          : {})
+      },
+      include
+    });
+
+    return {
+      updated,
+      savedEntries,
+      completedCount,
+      allQuantitiesCompleted,
+      affectedCount: targets.length
+    };
+  });
+
+  const isAll = result.affectedCount === job.quantity;
+  const successMsg = isAll
+    ? `Successfully completed all ${result.affectedCount} eligible quantities.`
+    : `Successfully completed ${result.affectedCount} remaining quantities. Previously completed quantities were preserved.`;
+
+  return res.json({
+    ...responseForUser(result.updated, req.user),
+    quantityEntry:
+      result.savedEntries.find(e => e.quantityNumber === data.quantityNumber) ||
+      result.savedEntries[0],
+    quantityProgress: {
+      completed: result.completedCount,
+      total: job.quantity,
+      remaining: Math.max(0, job.quantity - result.completedCount),
+      currentQuantity: data.quantityNumber || result.savedEntries[0]?.quantityNumber,
+      allCompleted: result.allQuantitiesCompleted
+    },
+    appliedToAll: true,
+    completedQuantitiesCount: result.affectedCount,
+    message: successMsg
+  });
+}
+
+/*
+ * INDIVIDUAL QUANTITY OPERATOR ENTRY
+ */
+let quantityNumber =
+  data.quantityNumber;
+
+/*
+ * If frontend doesn't send quantityNumber,
+ * automatically select the first incomplete quantity.
+ */
+if (quantityNumber === undefined) {
+  quantityNumber = Array.from(
+    {
+      length: job.quantity
+    },
+    (_, index) => index + 1
+  ).find(number =>
+    !completedEntries.some(
+      entry =>
+        entry.quantityNumber === number
+    )
+  );
+}
+
+/*
+ * All quantities already completed.
+ */
+if (!quantityNumber) {
+  return res.status(400).json({
+    message:
+      'All quantities have already been completed'
+  });
+}
+
+/*
+ * Prevent invalid quantity numbers.
+ *
+ * Example:
+ * Job quantity = 5
+ *
+ * quantityNumber = 6 -> rejected
+ */
+if (quantityNumber > job.quantity) {
+  return res.status(400).json({
+    message:
+      `Quantity ${quantityNumber} is invalid. ` +
+      `This job has only ${job.quantity} ` +
+      `${job.quantity === 1
+        ? 'quantity'
+        : 'quantities'}.`
+  });
+}
+
+/*
+ * Prevent completing the same quantity again.
+ */
+const alreadyCompleted =
+  existingEntries.find(
+    entry =>
+      entry.quantityNumber === quantityNumber &&
+      entry.completedAt !== null
+  );
+
+if (alreadyCompleted) {
+  return res.status(400).json({
+    message:
+      `Quantity ${quantityNumber} is already completed`
+  });
+}
+
 
 /*
  * Save the Operator Entry for this quantity.
@@ -1243,6 +1702,40 @@ const sparkingTimeMeanHours =
 const result =
   await prisma.$transaction(
     async transaction => {
+      // 1. Acquire row-level lock on the parent Job Card in PostgreSQL
+      const lockedRows = await transaction.$queryRaw`
+        SELECT id, status, quantity, started_at, ended_at FROM job_cards WHERE id = ${job.id} FOR UPDATE
+      `;
+      const lockedJob = lockedRows[0];
+
+      if (!lockedJob) {
+        const error = new Error('Job not found');
+        error.status = 404;
+        throw error;
+      }
+
+      if (!['ASSIGNED', 'IN_PROGRESS'].includes(lockedJob.status)) {
+        const error = new Error('Only an assigned or in-progress job card can be completed');
+        error.status = 400;
+        throw error;
+      }
+
+      const existing = await transaction.jobQuantityEntry.findUnique({
+        where: {
+          jobCardId_quantityNumber: {
+            jobCardId: lockedJob.id,
+            quantityNumber
+          }
+        }
+      });
+
+      if (existing && existing.completedAt !== null) {
+        const error = new Error(`Quantity ${quantityNumber} is already completed`);
+        error.status = 400;
+        throw error;
+      }
+
+      const now = new Date();
 
       const entry =
         await transaction.jobQuantityEntry.upsert({
@@ -1296,6 +1789,12 @@ const result =
             remarks:
               data.remarks,
 
+            isDefective:
+              Boolean(data.isDefective),
+
+            defectRemark:
+              data.defectRemark || null,
+
             afterImageData:
               data.afterImageData,
 
@@ -1309,7 +1808,7 @@ const result =
               req.user.id,
 
             completedAt:
-              new Date()
+              now
           },
 
           update: {
@@ -1352,6 +1851,12 @@ const result =
             remarks:
               data.remarks,
 
+            isDefective:
+              Boolean(data.isDefective),
+
+            defectRemark:
+              data.defectRemark || null,
+
             afterImageData:
               data.afterImageData,
 
@@ -1365,7 +1870,7 @@ const result =
               req.user.id,
 
             completedAt:
-              new Date()
+              now
           },
 
           include: {
@@ -1393,6 +1898,16 @@ const result =
           }
         });
 
+      /*
+       * Count defective quantities.
+       */
+      const defectiveCount =
+        await transaction.jobQuantityEntry.count({
+          where: {
+            jobCardId: job.id,
+            isDefective: true
+          }
+        });
 
       const allQuantitiesCompleted =
         completedCount >= job.quantity;
@@ -1478,7 +1993,12 @@ const result =
                     req.user.id,
 
                   completedAt:
-                    new Date()
+                    now,
+
+                  // Record end timestamp only when started and never overwrite an existing one.
+                  ...(lockedJob.started_at && !lockedJob.ended_at
+                    ? { endedAt: now }
+                    : {})
                 }
               : {})
           },

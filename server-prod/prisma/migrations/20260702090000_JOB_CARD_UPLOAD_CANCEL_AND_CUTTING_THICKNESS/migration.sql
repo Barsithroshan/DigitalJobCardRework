@@ -1,9 +1,0 @@
-ALTER TYPE "JobStatus" ADD VALUE IF NOT EXISTS 'CANCELLED';
-
-ALTER TABLE "job_cards"
-ADD COLUMN IF NOT EXISTS "cutting_thickness" TEXT,
-ADD COLUMN IF NOT EXISTS "image_data" TEXT,
-ADD COLUMN IF NOT EXISTS "image_name" TEXT,
-ADD COLUMN IF NOT EXISTS "image_mime_type" TEXT,
-ADD COLUMN IF NOT EXISTS "sparking_time_on_date" TIMESTAMP(3),
-ADD COLUMN IF NOT EXISTS "sparking_time_off_date" TIMESTAMP(3);

@@ -1,6 +1,6 @@
 import { defineConfig } from "vite";
 
-export default defineConfig({
+export default defineConfig(({ mode }) => ({
   base: "./",
 
   server: {
@@ -16,7 +16,7 @@ export default defineConfig({
   },
 
   build: {
-    outDir: "renderer-dist",
+    outDir: mode === "mobile" ? "mobile-dist" : "renderer-dist",
     emptyOutDir: true
   }
-});
+}));
